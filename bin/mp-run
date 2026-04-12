@@ -1,0 +1,79 @@
+#!/usr/bin/env bash
+# mp-run - Generic command wrapper with output compression
+# Runs any command, captures output, shows condensed result
+# Usage: mp run <command> [args...]
+#        mp run --tail=20 <command>   Show last N lines on success too
+#        mp run --grep=pattern <cmd>  Only show matching lines on success
+
+set -euo pipefail
+
+_source="${BASH_SOURCE[0]}"
+while [[ -L "$_source" ]]; do
+  _dir="$(cd -P "$(dirname "$_source")" && pwd)"
+  _source="$(readlink "$_source")"
+  [[ "$_source" != /* ]] && _source="$_dir/$_source"
+done
+SCRIPT_DIR="$(cd -P "$(dirname "$_source")" && pwd)"
+source "$(dirname "$SCRIPT_DIR")/lib/core.sh"
+
+# Parse mp-run specific flags
+tail_lines=0
+grep_pattern=""
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --tail=*) tail_lines="${1#--tail=}"; shift ;;
+    --grep=*) grep_pattern="${1#--grep=}"; shift ;;
+    --) shift; break ;;
+    -*) break ;;  # Let unknown flags pass through to the command
+    *) break ;;
+  esac
+done
+
+if [[ $# -eq 0 ]]; then
+  echo "Usage: mp run [--tail=N] [--grep=pattern] <command> [args...]"
+  exit 1
+fi
+
+label="$1"
+start_time=$SECONDS
+
+tmpfile=$(mktemp /tmp/mp-run.XXXXXX)
+trap "rm -f '$tmpfile'" EXIT
+
+exit_code=0
+"$@" > "$tmpfile" 2>&1 || exit_code=$?
+
+elapsed=$((SECONDS - start_time))
+duration=$(mp_duration $elapsed)
+total_lines=$(wc -l < "$tmpfile" | tr -d ' ')
+
+if [[ $exit_code -eq 0 ]]; then
+  if [[ $tail_lines -gt 0 ]]; then
+    mp_ok "${label} ${DIM}(${duration}, ${total_lines} total lines)${RESET}"
+    tail -"$tail_lines" "$tmpfile" | sed 's/^/  /'
+  elif [[ -n "$grep_pattern" ]]; then
+    matched=$(grep -E "$grep_pattern" "$tmpfile" | head -20 || true)
+    mp_ok "${label} ${DIM}(${duration})${RESET}"
+    if [[ -n "$matched" ]]; then
+      echo "$matched" | sed 's/^/  /'
+    fi
+  else
+    mp_ok "${label} ${DIM}(${duration}, ${total_lines} lines suppressed)${RESET}"
+  fi
+else
+  mp_fail "${label} (exit ${exit_code}, ${duration})"
+  echo ""
+
+  if [[ $total_lines -le 60 ]]; then
+    cat "$tmpfile"
+  else
+    # Show first 10 lines (often has the key error) and last 30 lines (often has summary)
+    head -10 "$tmpfile"
+    echo ""
+    mp_dim "... (${total_lines} total lines) ..."
+    echo ""
+    tail -30 "$tmpfile"
+  fi
+fi
+
+exit $exit_code

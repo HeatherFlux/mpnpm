@@ -1,0 +1,90 @@
+#!/usr/bin/env bash
+# mp-install - Compressed package manager install
+# Strips: progress bars, audit summaries, funding notices, dep trees, timing info
+# Keeps: actual errors, peer dep warnings that matter
+
+set -euo pipefail
+
+_source="${BASH_SOURCE[0]}"
+while [[ -L "$_source" ]]; do
+  _dir="$(cd -P "$(dirname "$_source")" && pwd)"
+  _source="$(readlink "$_source")"
+  [[ "$_source" != /* ]] && _source="$_dir/$_source"
+done
+SCRIPT_DIR="$(cd -P "$(dirname "$_source")" && pwd)"
+source "$(dirname "$SCRIPT_DIR")/lib/core.sh"
+
+pm=$(mp_detect_pm)
+start_time=$SECONDS
+
+tmpfile=$(mktemp /tmp/mp-install.XXXXXX)
+trap "rm -f '$tmpfile'" EXIT
+
+exit_code=0
+
+case "$pm" in
+  pnpm)
+    # --reporter=append-only kills progress bars
+    # --loglevel=error suppresses info/warn noise
+    pnpm install --reporter=append-only "$@" > "$tmpfile" 2>&1 || exit_code=$?
+    ;;
+  npm)
+    # --loglevel=error kills progress, timing, audit summary
+    # --no-fund kills funding messages
+    # --no-audit skips the audit report
+    npm install --loglevel=error --no-fund --no-audit "$@" > "$tmpfile" 2>&1 || exit_code=$?
+    ;;
+  yarn)
+    yarn install --silent "$@" > "$tmpfile" 2>&1 || exit_code=$?
+    ;;
+  bun)
+    bun install --silent "$@" > "$tmpfile" 2>&1 || exit_code=$?
+    ;;
+esac
+
+elapsed=$((SECONDS - start_time))
+duration=$(mp_duration $elapsed)
+
+if [[ $exit_code -eq 0 ]]; then
+  # Extract just the useful summary bits
+  local_summary=""
+  case "$pm" in
+    pnpm)
+      # Pull out "packages are hard linked" or "Already up to date" type messages
+      local_summary=$(grep -E '(packages|up to date|Already|added|removed|changed)' "$tmpfile" | tail -1 || true)
+      ;;
+    npm)
+      local_summary=$(grep -E '^added |^up to date|^removed ' "$tmpfile" | tail -1 || true)
+      ;;
+  esac
+
+  if [[ -n "$local_summary" ]]; then
+    mp_ok "${pm} install ${DIM}${local_summary} (${duration})${RESET}"
+  else
+    mp_ok "${pm} install ${DIM}(${duration})${RESET}"
+  fi
+
+  # Show any peer dependency warnings (they matter) - but compact
+  peer_warns=$(grep -i 'peer dep\|WARN.*peer\|missing peer' "$tmpfile" | head -5 || true)
+  if [[ -n "$peer_warns" ]]; then
+    peer_count=$(echo "$peer_warns" | wc -l | tr -d ' ')
+    mp_warn "peer dep warnings (${peer_count}):"
+    echo "$peer_warns" | sed 's/^/  /'
+  fi
+else
+  mp_fail "${pm} install failed (exit ${exit_code}, ${duration})"
+  echo ""
+
+  # Filter output to just the error-relevant lines
+  # Strip: empty lines, progress bars, timing lines, "packages are hard linked" on failure
+  grep -v -E '^\s*$|^Progress:|^\.\.\.|reify:|timing |idealTree|inflate' "$tmpfile" \
+    | grep -v -E '^npm warn |^WARN.*deprecated' \
+    | tail -80
+
+  total_lines=$(wc -l < "$tmpfile" | tr -d ' ')
+  if [[ $total_lines -gt 80 ]]; then
+    mp_dim "... (${total_lines} total lines, showing last 80)"
+  fi
+fi
+
+exit $exit_code

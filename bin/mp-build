@@ -1,0 +1,66 @@
+#!/usr/bin/env bash
+# mp-build - Compressed build output
+# Strips: module resolution, chunk details, progress indicators
+# Keeps: errors, warnings that matter, final bundle summary
+
+set -euo pipefail
+
+_source="${BASH_SOURCE[0]}"
+while [[ -L "$_source" ]]; do
+  _dir="$(cd -P "$(dirname "$_source")" && pwd)"
+  _source="$(readlink "$_source")"
+  [[ "$_source" != /* ]] && _source="$_dir/$_source"
+done
+SCRIPT_DIR="$(cd -P "$(dirname "$_source")" && pwd)"
+source "$(dirname "$SCRIPT_DIR")/lib/core.sh"
+
+pm=$(mp_detect_pm)
+start_time=$SECONDS
+
+tmpfile=$(mktemp /tmp/mp-build.XXXXXX)
+trap "rm -f '$tmpfile'" EXIT
+
+exit_code=0
+
+if [[ $# -gt 0 ]]; then
+  # Run explicit command
+  "$@" > "$tmpfile" 2>&1 || exit_code=$?
+else
+  # Run "build" script from package.json
+  $pm run build > "$tmpfile" 2>&1 || exit_code=$?
+fi
+
+elapsed=$((SECONDS - start_time))
+duration=$(mp_duration $elapsed)
+
+if [[ $exit_code -eq 0 ]]; then
+  # Try to extract bundle size / output info
+  bundle_info=$(grep -iE '(built in|gzip|bundle|output|dist/|\.js |\.mjs )' "$tmpfile" \
+    | grep -v 'node_modules' \
+    | tail -5 || true)
+
+  if [[ -n "$bundle_info" ]]; then
+    mp_ok "build succeeded ${DIM}(${duration})${RESET}"
+    echo "$bundle_info" | sed 's/^[[:space:]]*/  /'
+  else
+    total_lines=$(wc -l < "$tmpfile" | tr -d ' ')
+    mp_ok "build succeeded ${DIM}(${duration}, ${total_lines} lines suppressed)${RESET}"
+  fi
+else
+  mp_fail "build failed (exit ${exit_code}, ${duration})"
+  echo ""
+
+  # Filter to error-relevant output
+  # Strip: progress, module resolution, chunk details, empty lines
+  grep -v -E '^\s*$|^(\s*●|…|\.\.\.|\[=*\]|progress|chunk |asset |runtime |modules )' "$tmpfile" \
+    | grep -v -E '(node_modules/|webpack\.Progress)' \
+    | tail -60 || tail -60 "$tmpfile"
+
+  total_lines=$(wc -l < "$tmpfile" | tr -d ' ')
+  if [[ $total_lines -gt 60 ]]; then
+    echo ""
+    mp_dim "... (${total_lines} total lines, showing last 60)"
+  fi
+fi
+
+exit $exit_code

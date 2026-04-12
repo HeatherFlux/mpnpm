@@ -1,0 +1,99 @@
+#!/usr/bin/env bash
+# mp-lint - Compressed linter output
+# Strips: warnings (unless no errors), verbose formatting, file-by-file headers for clean files
+# Keeps: errors with file:line, error count, fixable count
+
+set -euo pipefail
+
+_source="${BASH_SOURCE[0]}"
+while [[ -L "$_source" ]]; do
+  _dir="$(cd -P "$(dirname "$_source")" && pwd)"
+  _source="$(readlink "$_source")"
+  [[ "$_source" != /* ]] && _source="$_dir/$_source"
+done
+SCRIPT_DIR="$(cd -P "$(dirname "$_source")" && pwd)"
+source "$(dirname "$SCRIPT_DIR")/lib/core.sh"
+
+linter=$(mp_detect_linter)
+start_time=$SECONDS
+
+tmpfile=$(mktemp /tmp/mp-lint.XXXXXX)
+trap "rm -f '$tmpfile'" EXIT
+
+exit_code=0
+
+case "$linter" in
+  eslint)
+    # --format compact gives "file:line:col: message [rule]" - very token efficient
+    npx eslint --format compact "$@" > "$tmpfile" 2>&1 || exit_code=$?
+    ;;
+  biome)
+    # biome's default output is already relatively compact
+    npx @biomejs/biome check "$@" > "$tmpfile" 2>&1 || exit_code=$?
+    ;;
+  *)
+    # Fallback: try "lint" script from package.json
+    pm=$(mp_detect_pm)
+    $pm run lint "$@" > "$tmpfile" 2>&1 || exit_code=$?
+    ;;
+esac
+
+elapsed=$((SECONDS - start_time))
+duration=$(mp_duration $elapsed)
+
+if [[ $exit_code -eq 0 ]]; then
+  # Check if there were warnings even though exit was 0
+  warn_count=$(grep -ciE '(warning|warn)' "$tmpfile" || echo "0")
+  if [[ "$warn_count" -gt 0 ]]; then
+    mp_ok "lint passed with ${warn_count} warnings ${DIM}(${duration})${RESET}"
+  else
+    mp_ok "lint clean ${DIM}(${duration})${RESET}"
+  fi
+else
+  mp_fail "lint failed (exit ${exit_code}, ${duration})"
+  echo ""
+
+  case "$linter" in
+    eslint)
+      # Compact format: each issue is one line "file:line:col: message [rule]"
+      # Filter to just errors, skip warnings
+      errors=$(grep -i 'error' "$tmpfile" | grep -v 'warning' | head -50 || true)
+      if [[ -n "$errors" ]]; then
+        echo "$errors"
+      else
+        # If no explicit "error" lines, show all issues
+        head -50 "$tmpfile"
+      fi
+
+      # Show the summary line
+      summary=$(grep -E '^\d+ problem' "$tmpfile" || true)
+      if [[ -n "$summary" ]]; then
+        echo ""
+        echo "  $summary"
+      fi
+      ;;
+    biome)
+      # Show the diagnostic messages but skip the decoration
+      grep -E '(error|×|✕|━)' "$tmpfile" | head -50 || head -50 "$tmpfile"
+
+      # Summary
+      summary=$(grep -E '(Found \d+|Checked \d+)' "$tmpfile" || true)
+      if [[ -n "$summary" ]]; then
+        echo ""
+        echo "  $summary"
+      fi
+      ;;
+    *)
+      # Generic: show tail of output
+      tail -50 "$tmpfile"
+      ;;
+  esac
+
+  total_lines=$(wc -l < "$tmpfile" | tr -d ' ')
+  if [[ $total_lines -gt 50 ]]; then
+    echo ""
+    mp_dim "... (${total_lines} total lines, filtered to errors)"
+  fi
+fi
+
+exit $exit_code

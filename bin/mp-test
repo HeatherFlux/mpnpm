@@ -1,0 +1,129 @@
+#!/usr/bin/env bash
+# mp-test - Compressed test runner output
+# Strips: per-file PASS lines, verbose coverage tables, timing per suite
+# Keeps: summary counts, failing test names + messages, compact coverage %
+
+set -euo pipefail
+
+_source="${BASH_SOURCE[0]}"
+while [[ -L "$_source" ]]; do
+  _dir="$(cd -P "$(dirname "$_source")" && pwd)"
+  _source="$(readlink "$_source")"
+  [[ "$_source" != /* ]] && _source="$_dir/$_source"
+done
+SCRIPT_DIR="$(cd -P "$(dirname "$_source")" && pwd)"
+source "$(dirname "$SCRIPT_DIR")/lib/core.sh"
+
+runner=$(mp_detect_test_runner)
+pm=$(mp_detect_pm)
+start_time=$SECONDS
+
+tmpfile=$(mktemp /tmp/mp-test.XXXXXX)
+trap "rm -f '$tmpfile'" EXIT
+
+exit_code=0
+
+# Build the test command
+case "$runner" in
+  vitest)
+    # --reporter=verbose gives structured output we can parse
+    # But we'll use default and filter
+    if [[ $# -gt 0 ]]; then
+      npx vitest run "$@" > "$tmpfile" 2>&1 || exit_code=$?
+    else
+      npx vitest run > "$tmpfile" 2>&1 || exit_code=$?
+    fi
+    ;;
+  jest)
+    # --silent suppresses console.log from tests
+    # --verbose=false prevents per-test output
+    npx jest --verbose=false "$@" > "$tmpfile" 2>&1 || exit_code=$?
+    ;;
+  mocha)
+    npx mocha --reporter min "$@" > "$tmpfile" 2>&1 || exit_code=$?
+    ;;
+  *)
+    # Fallback: try package.json "test" script
+    $pm run test "$@" > "$tmpfile" 2>&1 || exit_code=$?
+    ;;
+esac
+
+elapsed=$((SECONDS - start_time))
+duration=$(mp_duration $elapsed)
+
+if [[ $exit_code -eq 0 ]]; then
+  # Extract summary line(s)
+  summary=""
+  case "$runner" in
+    vitest)
+      # Vitest summary: "Tests  42 passed (42)" and "Test Files  8 passed (8)"
+      summary=$(grep -E '(Tests |Test Files |Test Suites)' "$tmpfile" | tail -3 || true)
+      ;;
+    jest)
+      # Jest summary: "Tests: 5 passed, 5 total" etc.
+      summary=$(grep -E '(Test Suites:|Tests:|Snapshots:|Time:)' "$tmpfile" || true)
+      ;;
+    *)
+      # Generic: look for "passing" or "passed" patterns
+      summary=$(grep -iE '(\d+ (pass|fail|skip|pend))' "$tmpfile" | tail -3 || true)
+      ;;
+  esac
+
+  if [[ -n "$summary" ]]; then
+    mp_ok "tests passed ${DIM}(${duration})${RESET}"
+    echo "$summary" | sed 's/^[[:space:]]*/  /'
+  else
+    total_lines=$(wc -l < "$tmpfile" | tr -d ' ')
+    mp_ok "tests passed ${DIM}(${duration}, ${total_lines} lines suppressed)${RESET}"
+  fi
+
+  # Show compact coverage if present (just the total line)
+  coverage=$(grep -E '^All files' "$tmpfile" || true)
+  if [[ -n "$coverage" ]]; then
+    echo "  ${coverage}"
+  fi
+else
+  mp_fail "tests failed (exit ${exit_code}, ${duration})"
+  echo ""
+
+  # For failures, show:
+  # 1. The FAIL lines (which files failed)
+  # 2. The actual assertion errors / test names
+  # 3. The summary
+
+  # Failed test files
+  fails=$(grep -E '^\s*(FAIL|✗|×|✕|FAILED)' "$tmpfile" || true)
+  if [[ -n "$fails" ]]; then
+    echo "$fails" | head -20
+    echo ""
+  fi
+
+  # Assertion errors - look for expect/assert/Error blocks
+  # Extract compact error messages (the "Expected X, received Y" type lines)
+  errors=$(grep -E '(expect\(|Expected |Received |AssertionError|Error:|● |✕ |FAIL |toBe|toEqual|toMatch|toHave|toContain|not to)' "$tmpfile" \
+    | grep -v 'node_modules' \
+    | head -40 || true)
+
+  if [[ -n "$errors" ]]; then
+    echo "$errors"
+    echo ""
+  fi
+
+  # Summary lines
+  summary=$(grep -E '(Test Suites:|Tests:|Tests |Test Files )' "$tmpfile" || true)
+  if [[ -n "$summary" ]]; then
+    echo "$summary" | sed 's/^[[:space:]]*/  /'
+  fi
+
+  # If we didn't capture much useful info, show the tail
+  if [[ -z "$fails" && -z "$errors" && -z "$summary" ]]; then
+    tail -30 "$tmpfile"
+  fi
+
+  total_lines=$(wc -l < "$tmpfile" | tr -d ' ')
+  if [[ $total_lines -gt 60 ]]; then
+    mp_dim "... (${total_lines} total lines, filtered to errors)"
+  fi
+fi
+
+exit $exit_code

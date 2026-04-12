@@ -1,0 +1,24 @@
+{
+  "name": "mpnpm",
+  "version": "0.1.0",
+  "description": "More Performant Node Package Manager - compress tool output to save tokens in AI-assisted development",
+  "bin": {
+    "mp": "./bin/mp",
+    "mp-install": "./bin/mp-install",
+    "mp-test": "./bin/mp-test",
+    "mp-lint": "./bin/mp-lint",
+    "mp-tsc": "./bin/mp-tsc",
+    "mp-build": "./bin/mp-build",
+    "mp-run": "./bin/mp-run"
+  },
+  "license": "MIT",
+  "keywords": [
+    "cli",
+    "npm",
+    "pnpm",
+    "tokens",
+    "ai",
+    "claude",
+    "performance"
+  ]
+}

@@ -1,0 +1,83 @@
+#!/usr/bin/env bash
+# mp-tsc - Compressed TypeScript type check output
+# Strips: verbose type signatures, duplicate similar errors
+# Keeps: unique errors with file:line, error count, deduped messages
+
+set -euo pipefail
+
+_source="${BASH_SOURCE[0]}"
+while [[ -L "$_source" ]]; do
+  _dir="$(cd -P "$(dirname "$_source")" && pwd)"
+  _source="$(readlink "$_source")"
+  [[ "$_source" != /* ]] && _source="$_dir/$_source"
+done
+SCRIPT_DIR="$(cd -P "$(dirname "$_source")" && pwd)"
+source "$(dirname "$SCRIPT_DIR")/lib/core.sh"
+
+start_time=$SECONDS
+
+tmpfile=$(mktemp /tmp/mp-tsc.XXXXXX)
+trap "rm -f '$tmpfile'" EXIT
+
+exit_code=0
+
+# Run tsc with --noEmit for pure type checking, --pretty false for parseable output
+npx tsc --noEmit --pretty false "$@" > "$tmpfile" 2>&1 || exit_code=$?
+
+elapsed=$((SECONDS - start_time))
+duration=$(mp_duration $elapsed)
+
+if [[ $exit_code -eq 0 ]]; then
+  mp_ok "tsc clean ${DIM}(${duration})${RESET}"
+else
+  # Count total errors
+  total_errors=$(grep -c '^.*([0-9]*,[0-9]*): error TS' "$tmpfile" || echo "0")
+
+  mp_fail "tsc: ${total_errors} errors ${DIM}(${duration})${RESET}"
+  echo ""
+
+  # Deduplicate by error code - show each unique TS error once with count
+  # Format: file(line,col): error TSXXXX: message
+  if [[ "$total_errors" -gt 0 ]]; then
+    # Group by error code and show counts
+    error_summary=$(grep '^.*([0-9]*,[0-9]*): error TS' "$tmpfile" \
+      | sed 's/^.*error \(TS[0-9]*\): \(.*\)/\1: \2/' \
+      | sort | uniq -c | sort -rn)
+
+    unique_codes=$(echo "$error_summary" | wc -l | tr -d ' ')
+    mp_bold "  ${unique_codes} unique error types:"
+    echo "$error_summary" | head -15 | sed 's/^/  /'
+
+    if [[ "$unique_codes" -gt 15 ]]; then
+      mp_dim "  ... and $((unique_codes - 15)) more error types"
+    fi
+
+    echo ""
+
+    # Show first occurrence of each unique error (up to 30 lines)
+    # This gives the file:line info needed to fix
+    mp_bold "  First occurrences:"
+    grep '^.*([0-9]*,[0-9]*): error TS' "$tmpfile" \
+      | awk -F': error ' '!seen[$2]++' \
+      | head -30 \
+      | while IFS= read -r line; do
+        # Truncate long type signatures
+        if [[ ${#line} -gt 200 ]]; then
+          echo "  ${line:0:197}..."
+        else
+          echo "  $line"
+        fi
+      done
+
+    remaining=$((total_errors - 30))
+    if [[ $remaining -gt 0 ]]; then
+      echo ""
+      mp_dim "  ... and ${remaining} more errors (use 'npx tsc --noEmit' for full output)"
+    fi
+  else
+    # Non-error failure (maybe config issue)
+    tail -20 "$tmpfile"
+  fi
+fi
+
+exit $exit_code

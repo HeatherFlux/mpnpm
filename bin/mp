@@ -1,0 +1,60 @@
+#!/usr/bin/env bash
+# mp - Main entry point for MPNPM (More Performant Node Package Manager)
+# Dispatches to subcommands or runs arbitrary commands with output compression
+
+set -euo pipefail
+
+# Resolve through symlinks to find real install location
+_source="${BASH_SOURCE[0]}"
+while [[ -L "$_source" ]]; do
+  _dir="$(cd -P "$(dirname "$_source")" && pwd)"
+  _source="$(readlink "$_source")"
+  [[ "$_source" != /* ]] && _source="$_dir/$_source"
+done
+SCRIPT_DIR="$(cd -P "$(dirname "$_source")" && pwd)"
+LIB_DIR="$(dirname "$SCRIPT_DIR")/lib"
+source "$LIB_DIR/core.sh"
+
+usage() {
+  cat <<'EOF'
+mp - More Performant Node Package Manager
+Compress tool output to save tokens in AI-assisted development.
+
+Usage:
+  mp install [args...]     Package install (auto-detects pm)
+  mp test [args...]        Run tests (auto-detects runner)
+  mp lint [args...]        Run linter (auto-detects tool)
+  mp tsc [args...]         TypeScript type check
+  mp build [args...]       Run build script
+  mp run <cmd> [args...]   Run any command with output compression
+  mp exec <cmd> [args...]  Same as run (alias)
+  mp help                  Show this help
+
+Environment:
+  MP_VERBOSE=1             Show full output even on success
+  MP_NO_COLOR=1            Disable colors
+EOF
+}
+
+if [[ $# -eq 0 ]]; then
+  usage
+  exit 0
+fi
+
+cmd="$1"
+shift
+
+case "$cmd" in
+  install|i)   exec "$SCRIPT_DIR/mp-install" "$@" ;;
+  test|t)      exec "$SCRIPT_DIR/mp-test" "$@" ;;
+  lint|l)      exec "$SCRIPT_DIR/mp-lint" "$@" ;;
+  tsc|ts)      exec "$SCRIPT_DIR/mp-tsc" "$@" ;;
+  build|b)     exec "$SCRIPT_DIR/mp-build" "$@" ;;
+  run|exec|x)  exec "$SCRIPT_DIR/mp-run" "$@" ;;
+  help|--help|-h) usage ;;
+  *)
+    echo "Unknown command: $cmd"
+    echo "Run 'mp help' for usage"
+    exit 1
+    ;;
+esac
